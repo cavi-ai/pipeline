@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
+    paths-ignore: [".github/**", ".forgejo/**", "docs/**", "**/*.md"]
   pull_request:
   workflow_dispatch:
 
@@ -13,6 +16,8 @@ concurrency:
 jobs:
   check:
     name: check
+    # A push to main was checked on its pull request.
+    if: github.event_name != 'push'
     runs-on: linux-x64
     timeout-minutes: 15
     permissions:
@@ -28,3 +33,12 @@ jobs:
       - run: uv sync --locked --dev
       - run: uv run --locked ruff check .
       - run: uv run --locked python -m unittest discover -s tests
+
+  pin-consumers:
+    # Called jobs see github.event_name as workflow_call, so only the ref selects main.
+    if: github.ref == 'refs/heads/main'
+    uses: cavi-ai/mcp-core/.github/workflows/pin-consumers.yml@main
+    with:
+      consumers: '["game-art-pipeline", "cartoon-pipeline", "cavi-producer", "cavi-creative-marketing"]'
+    secrets:
+      token: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
