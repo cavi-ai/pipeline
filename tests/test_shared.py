@@ -46,8 +46,8 @@ class SharedWorkspaceTests(unittest.TestCase):
                              runs=self.workspace, shared=True)
         self.addCleanup(self.engine.close)
 
-    def start(self, run_dir="runs/one", level="standard", value=None):
-        return self.engine.start(None, run_dir, level, document=value or level_graph())
+    def start(self, run_dir="runs/one", level="standard", value=None, **options):
+        return self.engine.start(None, run_dir, level, document=value or level_graph(), **options)
 
     def finish(self, view, node_id):
         dispatch = {"dispatch": True} if node_id == "audit" else {}
@@ -72,6 +72,16 @@ class SharedWorkspaceTests(unittest.TestCase):
         copy.write_text(json.dumps(one_node("other.json")))
         with self.assertRaisesRegex(ValueError, "changed since run"):
             self.engine.status(view["run"])
+
+    def test_runs_in_sibling_folders_of_one_project_both_start(self):
+        self.engine.project("film")
+        first = self.start("film/one", project="film")
+        second = self.start("film/two", project="film")
+        self.assertEqual((first["project"], second["project"]), ("film", "film"))
+        self.assertEqual(first["run_dir"], str(self.workspace / "film" / "one"))
+        self.assertEqual(second["run_dir"], str(self.workspace / "film" / "two"))
+        self.assertEqual({item["run"] for item in self.engine.catalog("film")["runs"]},
+                         {first["run"], second["run"]})
 
     def test_inputs_are_sealed_when_the_run_starts(self):
         view = self.start()

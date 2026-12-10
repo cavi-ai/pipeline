@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import uuid
@@ -30,6 +31,8 @@ RECURSION_LIMIT = 4 * MAX_NODES + 8
 DETAIL_LIMIT = 1024 * 1024
 GRAPH_FILE = "graph.json"
 ACTIVE = ("running", "uncertain")
+# A project id is also the name of its folder under the runs workspace.
+PROJECT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _CURRENT_REVISION = object()
 _KEEP = object()
 
@@ -87,6 +90,13 @@ def _why_not_ready(graph, nodes, node_id, excluded) -> str:
     node = graph.nodes[node_id]
     waiting = [name for name in node.depends + node.after if nodes[name]["status"] != "done"]
     return f"{node_id} waits on {', '.join(waiting)}"
+
+
+def _project_id(project) -> str:
+    if not isinstance(project, str) or not PROJECT_ID.fullmatch(project):
+        raise ValueError("Project ids are 1 to 64 lowercase letters, digits and hyphens, "
+                         "starting with a letter or digit")
+    return project
 
 
 def _writable(node, dispatch, action):
@@ -310,7 +320,7 @@ class Engine:
         runs on a cancelled run, where a failure it records shows as cancelled.
         Temporary reservations can be released through ``cleanup`` after the scheduler runs.
         """
-        self.registry.run(run)
+        project = self.registry.run(run)["project"]
         cleanup = ExitStack() if cleanup is None else cleanup
         with self._lock(run), cleanup:
             snapshot = self._snapshot(run)
@@ -345,24 +355,36 @@ class Engine:
                 event["nodes"] = {**resets, **event.get("nodes", {})}
                 self._invoke(Command(resume=event), run)
             cleanup.close()
-            return self._status(run)
+            return self._status(run, project)
 
     # Actions.
 
-    def catalog(self) -> dict:
+    def project(self, id, title=None) -> dict:
+        """Create a project, titled with its id by default, or return the existing one."""
+        id = _project_id(id)
+        return self.registry.add_project(id, id if title is None else title)
+
+    def catalog(self, project=None) -> dict:
+        """The graphs, every project with its run count, and the runs, ``project``'s if given."""
+        projects = self.registry.projects()
+        if project is not None and project not in {item["id"] for item in projects}:
+            raise ValueError(f"Unknown project {project}; workflow_project creates it")
         return {
             "graphs": [{"id": graph.id, "nodes": [node.describe() for node in graph.nodes.values()],
                         **({"levels": list(graph.levels)} if graph.levels else {})}
                        for graph in self.graphs.values()],
+            "projects": projects,
             "runs": [{"run": row["run"], "graph": row["graph"], "run_dir": row["run_dir"],
-                      "state": row["state"]} for row in self.registry.runs()],
+                      "state": row["state"], "project": row["project"]}
+                     for row in self.registry.runs(project)],
         }
 
-    def start(self, graph_id, run_dir, level=None, *, document=None) -> dict:
+    def start(self, graph_id, run_dir, level=None, *, document=None, project=None) -> dict:
         """Start a run of a server graph, or of ``document`` on a shared-workspace engine.
 
         A document is a graph value; the run keeps a read-only copy in its directory and
-        refuses to continue once that copy changes.
+        refuses to continue once that copy changes. A run of ``project`` starts in a subfolder
+        of the project's folder under the runs workspace.
         """
         raw = None
         if document is not None:
@@ -384,6 +406,13 @@ class Engine:
         elif level is not None:
             raise ValueError(f"Graph {graph.id} has no levels")
         directory = inside(self.runs_root, run_dir, strict=True)
+        if project is not None:
+            folder = self.runs_root / _project_id(project)
+            if self.registry.project(project) is None:
+                raise ValueError(f"Unknown project {project}; workflow_project creates it")
+            if directory == folder or not directory.is_relative_to(folder):
+                raise ValueError(f"A run of project {project} starts in a subfolder of "
+                                 f"{project}/ in the runs workspace; {run_dir} is not one")
         sealed = {}
         paths = ()
         if self.shared:
@@ -402,7 +431,8 @@ class Engine:
                    "sealed": sealed,
                    "graph_sha256": None if raw is None else hashlib.sha256(raw).hexdigest()}
         with self._lock(run):
-            with self.registry.add_run(run, graph_id, str(directory), paths=paths):
+            with self.registry.add_run(run, graph_id, str(directory), paths=paths,
+                                       project=project):
                 if self.shared:
                     try:
                         directory.mkdir(parents=True, mode=0o700)
@@ -412,7 +442,7 @@ class Engine:
                     if raw is not None:
                         self._write_graph(directory / GRAPH_FILE, raw)
             self._invoke(initial, run)
-            return self._status(run)
+            return self._status(run, project)
 
     @staticmethod
     def _write_graph(path, raw):
@@ -423,18 +453,25 @@ class Engine:
             stream.flush()
             os.fsync(stream.fileno())
 
-    def adopt(self, graph_id, run_dir) -> str:
-        """The live run in ``run_dir``, started when the directory has none."""
+    def adopt(self, graph_id, run_dir, project=None) -> str:
+        """The live run in ``run_dir``, started when the directory has none.
+
+        With ``project``, a live run filed under another project or under none is refused.
+        """
         directory = str(inside(self.runs_root, run_dir, strict=True))
         live = self.registry.live(directory)
         if live is None:
             try:
-                return self.start(graph_id, run_dir)["run"]
+                return self.start(graph_id, run_dir, project=project)["run"]
             except ValueError:
                 # Another process may have started it between the lookup and the start.
                 live = self.registry.live(directory)
                 if live is None:
                     raise
+        if project is not None and live["project"] != project:
+            owner = f"project {live['project']}" if live["project"] else "no project"
+            raise ValueError(f"Run {live['run']} in {run_dir} belongs to {owner}, "
+                             f"not project {project}")
         if live["graph"] != graph_id:
             raise ValueError(f"Run {live['run']} in {run_dir} is a {live['graph']} run")
         return live["run"]
@@ -537,12 +574,12 @@ class Engine:
         return status
 
     def status(self, run) -> dict:
-        self.registry.run(run)
+        project = self.registry.run(run)["project"]
         # Read the checkpoint, evidence and reservations between writes to this run.
         with self._lock(run):
-            return self._status(run)
+            return self._status(run, project)
 
-    def _status(self, run) -> dict:
+    def _status(self, run, project) -> dict:
         snapshot = self._snapshot(run)
         values = snapshot.values
         graph, nodes, root = self._graph(values), values["nodes"], self._root(values)
@@ -586,7 +623,7 @@ class Engine:
                 row["holds"] = held[node_id]
             rows.append(row)
         status = {
-            "run": run, "graph": graph.id, "run_dir": values["run_dir"],
+            "run": run, "graph": graph.id, "run_dir": values["run_dir"], "project": project,
             "revision": snapshot.config["configurable"]["checkpoint_id"],
             "cancelled": values["cancelled"],
             "complete": not stale and all(entry["status"] == "done"

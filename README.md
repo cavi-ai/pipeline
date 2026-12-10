@@ -108,7 +108,8 @@ A graph may list `levels`, 2 to 8 names from lowest to highest, such as `["draft
 
 | Tool | Effect |
 |---|---|
-| `workflow_list` | Graphs, their nodes, and the runs in the store |
+| `workflow_list` | Graphs, their nodes, the projects, and the runs in the store, or one project's runs |
+| `workflow_project` | Create a project, or return the existing one; `workflow_start` and `workflow_list` take its id |
 | `workflow_start` | Start a run of a graph in a directory under the runs workspace, at a level when the graph has levels |
 | `workflow_status` | Every node, ready nodes and their tasks, stale nodes, the current revision |
 | `workflow_begin` | Reserve a ready agent node's resources and mark it running |
@@ -162,6 +163,7 @@ Server code dispatches worker nodes through the same methods the tools use, with
 - A ready node whose resource another node holds shows `blocked` with the holder, and starts on a later write once the resource is free.
 - Failing an uncertain node records that its outcome is known and releases its resources.
 - A run directory holds one live run. Runs survive a server restart; a new engine on the same store continues them.
+- A run started with a project starts in a subfolder of `<project>/` under the runs workspace, and its status and `workflow_list` show the project. Project ids are 1 to 64 lowercase letters, digits and hyphens, starting with a letter or digit.
 
 ## Skill
 
