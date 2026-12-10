@@ -32,24 +32,31 @@ def register(server, engine) -> None:
     ``engine()`` raises is the tool's error.
     """
 
-    def call(method, *args):
-        return asyncio.to_thread(lambda: getattr(engine(), method)(*args))
+    def call(method, *args, **options):
+        return asyncio.to_thread(lambda: getattr(engine(), method)(*args, **options))
 
     @server.tool(annotations=READ_ONLY)
-    async def workflow_list() -> dict[str, Any]:
-        """List the workflow graphs with their nodes, and the runs this server keeps."""
-        return await call("catalog")
+    async def workflow_list(project: str | None = None) -> dict[str, Any]:
+        """List the workflow graphs with their nodes, the projects, and the runs; with ``project``,
+        only that project's runs."""
+        return await call("catalog", project)
 
     @server.tool(annotations=WRITES)
-    async def workflow_start(graph: str, run_dir: str,
-                             level: str | None = None) -> dict[str, Any]:
+    async def workflow_project(id: str, title: Text | None = None) -> dict[str, Any]:
+        """Create a project to file runs under, or return the existing one unchanged."""
+        return await call("project", id, title)
+
+    @server.tool(annotations=WRITES)
+    async def workflow_start(graph: str, run_dir: str, level: str | None = None,
+                             project: str | None = None) -> dict[str, Any]:
         """Start a run of a graph in a directory under the runs workspace.
 
         A graph with levels runs the nodes up to ``level``, its lowest level by default.
+        A run of ``project`` starts in a subfolder of the project's folder.
         Returns the run status: ready nodes, the tasks of ready agent and approval nodes,
         and the revision every later write must pass.
         """
-        return await call("start", graph, run_dir, level)
+        return await call("start", graph, run_dir, level, project=project)
 
     @server.tool(annotations=READ_ONLY)
     async def workflow_status(run: str) -> dict[str, Any]:
