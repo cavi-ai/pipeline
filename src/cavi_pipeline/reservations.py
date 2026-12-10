@@ -22,24 +22,44 @@ CREATE TABLE IF NOT EXISTS reservations (
     node TEXT NOT NULL,
     at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_projects (
+    run TEXT PRIMARY KEY REFERENCES runs(run),
+    project_id TEXT NOT NULL REFERENCES projects(id)
+);
+CREATE INDEX IF NOT EXISTS run_projects_project ON run_projects(project_id);
 """
+
+RUN_COLUMNS = ("run", "graph", "run_dir", "state", "created", "project")
+# A run without a run_projects row belongs to no project.
+SELECT_RUNS = ("SELECT runs.run, graph, run_dir, state, created, project_id FROM runs "
+               "LEFT JOIN run_projects ON run_projects.run = runs.run")
 
 
 class Registry:
-    """Runs and reservations in the store's SQLite file."""
+    """Runs, their projects and reservations in the store's SQLite file."""
 
     def __init__(self, path, *, workspace=None):
         self.path = path
         self.workspace = workspace
-        db = sqlite3.connect(self.path, timeout=30)
+        db = self._connect()
         try:
             db.executescript(SCHEMA)
         finally:
             db.close()
 
+    def _connect(self):
+        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        db.execute("PRAGMA foreign_keys = ON")
+        return db
+
     @contextmanager
     def _transaction(self):
-        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -52,8 +72,9 @@ class Registry:
             db.close()
 
     @contextmanager
-    def add_run(self, run, graph, run_dir, *, paths=()):
-        """Register a run while the caller prepares its directory under the same lock."""
+    def add_run(self, run, graph, run_dir, *, paths=(), project=None):
+        """Register a run, filed under ``project`` when given, while the caller prepares its
+        directory under the same lock."""
         with self._transaction() as db:
             live = db.execute("SELECT run FROM runs WHERE run_dir = ? AND state = 'live'",
                               (run_dir,)).fetchone()
@@ -67,30 +88,62 @@ class Registry:
                     raise ValueError(reason)
             db.execute("INSERT INTO runs VALUES (?, ?, ?, 'live', ?)",
                        (run, graph, run_dir, time.time()))
+            if project is not None:
+                db.execute("INSERT INTO run_projects VALUES (?, ?)", (run, project))
             yield
+
+    @staticmethod
+    def _run_row(row) -> dict | None:
+        return None if row is None else dict(zip(RUN_COLUMNS, row, strict=True))
 
     def run(self, run) -> dict:
         with self._transaction() as db:
-            row = db.execute("SELECT run, graph, run_dir, state, created FROM runs WHERE run = ?",
-                             (run,)).fetchone()
+            row = db.execute(f"{SELECT_RUNS} WHERE runs.run = ?", (run,)).fetchone()
         if row is None:
             raise ValueError(f"Unknown run {run}")
-        return dict(zip(("run", "graph", "run_dir", "state", "created"), row, strict=True))
+        return self._run_row(row)
 
     def live(self, run_dir) -> dict | None:
         """The live run in ``run_dir``, or None."""
         with self._transaction() as db:
-            row = db.execute("SELECT run, graph, run_dir, state, created FROM runs "
-                             "WHERE run_dir = ? AND state = 'live'", (run_dir,)).fetchone()
-        return None if row is None else dict(
-            zip(("run", "graph", "run_dir", "state", "created"), row, strict=True))
+            row = db.execute(f"{SELECT_RUNS} WHERE run_dir = ? AND state = 'live'",
+                             (run_dir,)).fetchone()
+        return self._run_row(row)
 
-    def runs(self) -> list[dict]:
+    def runs(self, project=None) -> list[dict]:
         with self._transaction() as db:
-            rows = db.execute("SELECT run, graph, run_dir, state, created FROM runs "
-                              "ORDER BY created").fetchall()
-        return [dict(zip(("run", "graph", "run_dir", "state", "created"), row, strict=True))
-                for row in rows]
+            if project is None:
+                rows = db.execute(f"{SELECT_RUNS} ORDER BY created").fetchall()
+            else:
+                rows = db.execute(f"{SELECT_RUNS} WHERE project_id = ? ORDER BY created",
+                                  (project,)).fetchall()
+        return [self._run_row(row) for row in rows]
+
+    @staticmethod
+    def _project(db, project) -> dict | None:
+        row = db.execute("SELECT id, title, created FROM projects WHERE id = ?",
+                         (project,)).fetchone()
+        return None if row is None else dict(zip(("id", "title", "created"), row, strict=True))
+
+    def add_project(self, project, title) -> dict:
+        """Create ``project`` with ``title``, or return it unchanged when it exists."""
+        with self._transaction() as db:
+            db.execute("INSERT OR IGNORE INTO projects VALUES (?, ?, ?)",
+                       (project, title, time.time()))
+            return self._project(db, project)
+
+    def project(self, project) -> dict | None:
+        """The project with id ``project``, or None."""
+        with self._transaction() as db:
+            return self._project(db, project)
+
+    def projects(self) -> list[dict]:
+        """Every project with the number of runs filed under it, oldest first."""
+        with self._transaction() as db:
+            rows = db.execute("SELECT id, title, COUNT(run_projects.run) FROM projects "
+                              "LEFT JOIN run_projects ON run_projects.project_id = projects.id "
+                              "GROUP BY id ORDER BY created, id").fetchall()
+        return [dict(zip(("id", "title", "runs"), row, strict=True)) for row in rows]
 
     def cancel_run(self, run, keep=()):
         """Mark the run cancelled and release everything it holds except the ``keep`` nodes'."""
