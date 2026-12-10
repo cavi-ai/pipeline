@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
@@ -10,6 +11,22 @@ from cavi_pipeline import Engine, Graph, Node, load_directory
 
 FIXTURES = Path(__file__).parent / "fixtures" / "graphs"
 CHAIN = ("research", "outline", "script", "picture", "layout")
+# A store holding only the runs and reservations tables.
+RUNS_ONLY_SCHEMA = """
+CREATE TABLE runs (
+    run TEXT PRIMARY KEY,
+    graph TEXT NOT NULL,
+    run_dir TEXT NOT NULL,
+    state TEXT NOT NULL,
+    created REAL NOT NULL
+);
+CREATE TABLE reservations (
+    resource TEXT PRIMARY KEY,
+    run TEXT NOT NULL,
+    node TEXT NOT NULL,
+    at REAL NOT NULL
+);
+"""
 
 
 class Harness:
@@ -50,11 +67,11 @@ class Harness:
     def publish(self, run_dir):
         (run_dir / "published.json").write_text('{"published": true}')
 
-    def start(self, name="one"):
+    def start(self, name="one", **options):
         directory = self.runs / name
-        directory.mkdir(exist_ok=True)
+        directory.mkdir(parents=True, exist_ok=True)
         (directory / "source.md").write_text("Line one.\n")
-        view = self.engine.start("cut", name)
+        view = self.engine.start("cut", name, **options)
         return view["run"], view
 
     def output(self, run, node_id):
@@ -431,6 +448,91 @@ class EngineTests(unittest.TestCase):
         fresh = self.h.engine.adopt("cut", "one")
         self.assertNotEqual(fresh, run)
         self.assertEqual(self.h.engine.status(fresh)["ready"], ["research", "score"])
+
+    def test_adopt_refuses_a_live_run_filed_under_another_project(self):
+        self.h.engine.project("film")
+        self.h.engine.project("promo")
+        run, _ = self.h.start("film/one", project="film")
+        flat, _ = self.h.start("two")
+        self.assertEqual(self.h.engine.adopt("cut", "film/one", project="film"), run)
+        self.assertEqual(self.h.engine.adopt("cut", "film/one"), run)
+        with self.assertRaisesRegex(ValueError, f"Run {run} in film/one belongs to project film"):
+            self.h.engine.adopt("cut", "film/one", project="promo")
+        with self.assertRaisesRegex(ValueError, f"Run {flat} in two belongs to no project"):
+            self.h.engine.adopt("cut", "two", project="film")
+        (self.h.runs / "film" / "two").mkdir()
+        fresh = self.h.engine.adopt("cut", "film/two", project="film")
+        self.assertEqual(self.h.engine.status(fresh)["project"], "film")
+
+    def test_a_project_run_carries_its_project_in_status_and_the_catalog(self):
+        film = self.h.engine.project("film", "Film")
+        self.assertEqual((film["id"], film["title"]), ("film", "Film"))
+        self.assertEqual(self.h.engine.project("film", "Renamed"), film)
+        self.assertEqual(self.h.engine.project("spare")["title"], "spare")
+        run, view = self.h.start("film/one", project="film")
+        flat, _ = self.h.start("two")
+        self.assertEqual(view["project"], "film")
+
+        other = self.h.open()
+        self.addCleanup(other.close)
+        self.assertEqual(other.status(run)["project"], "film")
+        catalog = other.catalog()
+        self.assertEqual({item["run"]: item["project"] for item in catalog["runs"]},
+                         {run: "film", flat: None})
+        self.assertEqual(catalog["projects"], [{"id": "film", "title": "Film", "runs": 1},
+                                               {"id": "spare", "title": "spare", "runs": 0}])
+        self.assertEqual([item["run"] for item in other.catalog("film")["runs"]], [run])
+        self.assertEqual(other.catalog("spare")["runs"], [])
+        with self.assertRaisesRegex(ValueError, "Unknown project absent"):
+            other.catalog("absent")
+
+    def test_a_project_run_needs_a_known_project_and_a_folder_inside_it(self):
+        for value in ("Film", "-film", "film/one", "film one", "a" * 65, "", "film\n"):
+            with self.subTest(value), self.assertRaisesRegex(ValueError, "Project ids are"):
+                self.h.engine.project(value)
+        with self.assertRaisesRegex(ValueError, "Project ids are"):
+            self.h.start("x_y/one", project="x_y")
+        with self.assertRaisesRegex(ValueError, "Unknown project film; workflow_project"):
+            self.h.start("film/one", project="film")
+        self.h.engine.project("film")
+        self.h.engine.project("promo")
+        for name in ("film", "promo/one", "one"):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "subfolder of film/"):
+                self.h.start(name, project="film")
+        self.assertEqual(self.h.engine.catalog()["runs"], [])
+
+        run, view = self.h.start("one")
+        self.assertIsNone(view["project"])
+        self.assertEqual(view["run_dir"], str(self.h.runs.resolve() / "one"))
+        listed = self.h.engine.catalog()["runs"]
+        self.assertEqual([(item["run"], item["project"]) for item in listed], [(run, None)])
+
+    def test_a_store_with_only_runs_tables_keeps_its_runs_and_takes_project_runs(self):
+        self.h.store = self.h.root / "runs-only" / "pipeline.sqlite"
+        self.h.store.parent.mkdir()
+        existing = str(self.h.runs.resolve() / "existing")
+        db = sqlite3.connect(self.h.store)
+        db.executescript(RUNS_ONLY_SCHEMA)
+        with db:
+            db.execute("INSERT INTO runs VALUES (?, ?, ?, 'live', ?)",
+                       ("cut-0", "cut", existing, 1.0))
+        db.close()
+
+        self.h.reopen()
+        self.assertEqual(self.h.engine.catalog()["runs"], [
+            {"run": "cut-0", "graph": "cut", "run_dir": existing, "state": "live",
+             "project": None}])
+        self.h.engine.project("film")
+        run, view = self.h.start("film/one", project="film")
+        self.assertEqual(view["project"], "film")
+
+        db = sqlite3.connect(self.h.store)
+        with db:
+            db.execute("INSERT INTO runs VALUES (?, ?, ?, 'live', ?)",
+                       ("cut-1", "cut", str(self.h.runs.resolve() / "later"), 2.0))
+        db.close()
+        self.assertEqual({item["run"]: item["project"] for item in self.h.engine.catalog()["runs"]},
+                         {"cut-0": None, "cut-1": None, run: "film"})
 
     def test_refuses_run_directories_outside_the_runs_workspace(self):
         for value in ("../outside", "/etc", "missing"):
