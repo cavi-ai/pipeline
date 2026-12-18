@@ -34,7 +34,7 @@ class ToolTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        root = Path(directory.name)
+        root = self.root = Path(directory.name)
         (root / "runs" / "one").mkdir(parents=True)
         (root / "runs" / "one" / "source.md").write_text("Line one.\n")
         self.server = Server("demo", version="1")
@@ -51,7 +51,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(set(names), {
             "workflow_list", "workflow_start", "workflow_status", "workflow_begin",
             "workflow_record", "workflow_fail", "workflow_retry", "workflow_approve",
-            "workflow_escalate", "workflow_cancel"})
+            "workflow_escalate", "workflow_cancel", "workflow_project"})
         self.assertTrue(names["workflow_status"].annotations.read_only_hint)
         self.assertTrue(names["workflow_cancel"].annotations.destructive_hint)
         self.assertEqual(view(listed)["graphs"][0]["id"], "cut")
@@ -71,6 +71,21 @@ class ToolTests(unittest.TestCase):
         self.assertTrue(refused.is_error)
         self.assertIn("not the current revision", refused.content[0].text)
         self.assertTrue(unknown.is_error)
+
+    def test_tools_file_a_run_under_a_project_and_list_by_it(self):
+        (self.root / "runs" / "film" / "one").mkdir(parents=True)
+        _, created, flat, started, listed = asyncio.run(session(self.server, [
+            ("workflow_project", {"id": "film", "title": "Film"}),
+            ("workflow_start", {"graph": "cut", "run_dir": "one"}),
+            ("workflow_start", {"graph": "cut", "run_dir": "film/one", "project": "film"}),
+            ("workflow_list", {"project": "film"}),
+        ]))
+        self.assertEqual((view(created)["id"], view(created)["title"]), ("film", "Film"))
+        self.assertIsNone(view(flat)["project"])
+        self.assertEqual(view(started)["project"], "film")
+        listed = view(listed)
+        self.assertEqual([item["run"] for item in listed["runs"]], [view(started)["run"]])
+        self.assertEqual(listed["projects"], [{"id": "film", "title": "Film", "runs": 1}])
 
     def test_register_asks_for_the_engine_on_each_call(self):
         server = Server("later", version="1")
