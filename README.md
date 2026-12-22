@@ -47,12 +47,17 @@ def write_report(run_dir: Path) -> None:
 
 root = Path(__file__).resolve().parent
 server = Server("my-pipeline", version="1")
+def confirm_approval(run, node, decision, reason):
+    return True  # replace with the host's person check
+
+
 mount(
     server,
     graphs=root / "graphs",
     hooks={"read_claims": read_claims, "write_report": write_report},
     store=root / "pipeline.sqlite",
     runs=root / "runs",
+    approve=confirm_approval,
 )
 
 if __name__ == "__main__":
@@ -108,7 +113,7 @@ A graph may list `levels`, 2 to 8 names from lowest to highest, such as `["draft
 
 | Tool | Effect |
 |---|---|
-| `workflow_list` | Graphs, their nodes, the projects, and the runs in the store, or one project's runs |
+| `workflow_list` | Graphs, their nodes, the projects, and a page of runs (50 by default), or one project's runs |
 | `workflow_project` | Create a project, or return the existing one; `workflow_start` and `workflow_list` take its id |
 | `workflow_start` | Start a run of a graph in a directory under the runs workspace, at a level when the graph has levels |
 | `workflow_status` | Every node, ready nodes and their tasks, stale nodes, the current revision |
@@ -116,7 +121,7 @@ A graph may list `levels`, 2 to 8 names from lowest to highest, such as `["draft
 | `workflow_record` | Mark a running agent node done once its outputs exist and its check passes |
 | `workflow_fail` | Mark a running agent failed or uncertain, or resolve an uncertain agent or step |
 | `workflow_retry` | Return a failed or uncertain node to waiting, or run a waiting step again |
-| `workflow_approve` | Approve or reject a ready approval node |
+| `workflow_approve` | Approve or reject a ready approval node after the host `approve` callback confirms a person |
 | `workflow_escalate` | Raise the level of a run; it never lowers |
 | `workflow_cancel` | End a run. Unresolved workers keep their reservations until the server confirms they stopped |
 
@@ -158,7 +163,7 @@ Server code dispatches worker nodes through the same methods the tools use, with
 
 ## Runs
 
-- A recorded node keeps the SHA-256 of its inputs and outputs and the receipts of its dependencies. When any of them changes, the node and everything depending on it show as stale, and the next write returns them to waiting.
+- A recorded node keeps the SHA-256 of its inputs and outputs and the receipts of its dependencies. Evidence files are at most 64 MiB. When any of them changes, the node and everything depending on it show as stale, and the next write returns them to waiting.
 - Step nodes run as soon as they are ready. A step that raises ValueError, RuntimeError or OSError fails with that message. Any other exception leaves it uncertain, holding its resources until it is retried or its outcome is confirmed.
 - A ready node whose resource another node holds shows `blocked` with the holder, and starts on a later write once the resource is free.
 - Failing an uncertain node records that its outcome is known and releases its resources.

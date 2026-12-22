@@ -16,6 +16,21 @@ def noop(run_dir):
     return None
 
 
+def render(run_dir):
+    (run_dir / "frames.bin").write_bytes(b"frames")
+
+
+def assemble(run_dir):
+    (run_dir / "final.bin").write_bytes(b"final")
+
+
+def publish(run_dir):
+    (run_dir / "published.json").write_text('{"published": true}')
+
+
+HOOKS = {"cites_sources": noop, "render": render, "assemble": assemble, "publish": publish}
+
+
 async def session(server, calls):
     results = []
     async with Client(server) as client:
@@ -38,10 +53,9 @@ class ToolTests(unittest.TestCase):
         (root / "runs" / "one").mkdir(parents=True)
         (root / "runs" / "one" / "source.md").write_text("Line one.\n")
         self.server = Server("demo", version="1")
-        self.engine = mount(self.server, graphs=FIXTURES,
-                            hooks={name: noop for name in ("cites_sources", "render", "assemble",
-                                                           "publish")},
-                            store=root / "pipeline.sqlite", runs=root / "runs")
+        self.engine = mount(self.server, graphs=FIXTURES, hooks=HOOKS,
+                            store=root / "pipeline.sqlite", runs=root / "runs",
+                            approve=lambda run, node, decision, reason: True)
         self.addCleanup(self.engine.close)
 
     def test_tools_drive_a_run_over_mcp(self):
@@ -71,6 +85,105 @@ class ToolTests(unittest.TestCase):
         self.assertTrue(refused.is_error)
         self.assertIn("not the current revision", refused.content[0].text)
         self.assertTrue(unknown.is_error)
+        status = names["workflow_status"]
+        schema = status.output_schema or getattr(status, "outputSchema", None) or {}
+        required = schema.get("required", []) if hasattr(schema, "get") else []
+        self.assertIn("revision", required)
+        self.assertIn("ready", required)
+        self.assertIn("nodes", required)
+        self.assertIn("complete", required)
+
+    def test_mcp_records_research_and_finishes_the_cut_run(self):
+        started = asyncio.run(session(self.server, [
+            ("workflow_start", {"graph": "cut", "run_dir": "one"})]))[1]
+        current = view(started)
+        run_dir = Path(current["run_dir"])
+        writes = {
+            "research": '{"claims": ["Line one."]}',
+            "outline": '"outline"',
+            "script": '"script"',
+            "picture": '"picture"',
+            "layout": '"layout"',
+            "score": "tone",
+        }
+        for node_id, content in writes.items():
+            begun = asyncio.run(session(self.server, [
+                ("workflow_begin", {"run": current["run"], "node": node_id,
+                                    "revision": current["revision"]})]))[1]
+            self.assertFalse(begun.is_error)
+            current = view(begun)
+            relative = self.engine.graphs["cut"].nodes[node_id].output_paths[0]
+            (run_dir / relative).write_text(content)
+            recorded = asyncio.run(session(self.server, [
+                ("workflow_record", {"run": current["run"], "node": node_id,
+                                     "revision": current["revision"]})]))[1]
+            self.assertFalse(recorded.is_error, recorded.content[0].text)
+            current = view(recorded)
+        self.assertEqual(current["ready"], ["review"])
+        approved = asyncio.run(session(self.server, [
+            ("workflow_approve", {"run": current["run"], "node": "review",
+                                  "revision": current["revision"], "decision": "approve"})]))[1]
+        self.assertFalse(approved.is_error, approved.content[0].text)
+        self.assertTrue(view(approved)["complete"])
+
+    def test_unconfirmed_approve_leaves_review_ready(self):
+        server = Server("plain", version="1")
+        engine = mount(server, graphs=FIXTURES, hooks=HOOKS,
+                       store=self.root / "plain.sqlite", runs=self.root / "runs")
+        self.addCleanup(engine.close)
+        started = asyncio.run(session(server, [
+            ("workflow_start", {"graph": "cut", "run_dir": "one"})]))[1]
+        view_run = view(started)
+        run_dir = Path(view_run["run_dir"])
+        writes = {
+            "research": '{"claims": ["Line one."]}',
+            "outline": '"outline"',
+            "script": '"script"',
+            "picture": '"picture"',
+            "layout": '"layout"',
+            "score": "tone",
+        }
+        for node_id, content in writes.items():
+            begun = asyncio.run(session(server, [
+                ("workflow_begin", {"run": view_run["run"], "node": node_id,
+                                    "revision": view_run["revision"]})]))[1]
+            view_run = view(begun)
+            relative = engine.graphs["cut"].nodes[node_id].output_paths[0]
+            (run_dir / relative).write_text(content)
+            recorded = asyncio.run(session(server, [
+                ("workflow_record", {"run": view_run["run"], "node": node_id,
+                                     "revision": view_run["revision"]})]))[1]
+            self.assertFalse(recorded.is_error, recorded.content[0].text)
+            view_run = view(recorded)
+        self.assertEqual(view_run["ready"], ["review"])
+        refused = asyncio.run(session(server, [
+            ("workflow_approve", {"run": view_run["run"], "node": "review",
+                                  "revision": view_run["revision"], "decision": "approve"})]))[1]
+        self.assertTrue(refused.is_error)
+        self.assertIn("approve callback", refused.content[0].text)
+        status = asyncio.run(session(server, [
+            ("workflow_status", {"run": view_run["run"]})]))[1]
+        self.assertEqual(view(status)["ready"], ["review"])
+
+    def test_workflow_list_pages_runs(self):
+        for name in ("two", "three"):
+            (self.root / "runs" / name).mkdir()
+            (self.root / "runs" / name / "source.md").write_text("Line one.\n")
+        asyncio.run(session(self.server, [
+            ("workflow_start", {"graph": "cut", "run_dir": "one"}),
+            ("workflow_start", {"graph": "cut", "run_dir": "two"}),
+            ("workflow_start", {"graph": "cut", "run_dir": "three"}),
+        ]))
+        first = asyncio.run(session(self.server, [
+            ("workflow_list", {"limit": 2})]))[1]
+        page = view(first)
+        self.assertEqual(len(page["runs"]), 2)
+        self.assertIn("next_cursor", page)
+        second = asyncio.run(session(self.server, [
+            ("workflow_list", {"limit": 2, "cursor": page["next_cursor"]})]))[1]
+        rest = view(second)
+        self.assertEqual(len(rest["runs"]), 1)
+        self.assertNotIn(rest["runs"][0]["run"], {item["run"] for item in page["runs"]})
 
     def test_tools_file_a_run_under_a_project_and_list_by_it(self):
         (self.root / "runs" / "film" / "one").mkdir(parents=True)

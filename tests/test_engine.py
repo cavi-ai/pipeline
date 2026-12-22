@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from threading import Event
 
-from cavi_pipeline import Engine, Graph, Node, load_directory
+from cavi_pipeline import Engine, Graph, Node, ledger, load_directory
 
 FIXTURES = Path(__file__).parent / "fixtures" / "graphs"
 CHAIN = ("research", "outline", "script", "picture", "layout")
@@ -106,6 +106,58 @@ class EngineTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.h = Harness(directory.name)
         self.addCleanup(lambda: self.h.engine.close())
+
+    def test_failed_start_invoke_leaves_the_run_dir_reusable(self):
+        directory = self.h.runs / "one"
+        directory.mkdir()
+        (directory / "source.md").write_text("Line one.\n")
+        original = self.h.engine._invoke
+
+        def boom(value, run):
+            raise RuntimeError("checkpoint failed")
+
+        self.h.engine._invoke = boom
+        with self.assertRaisesRegex(RuntimeError, "checkpoint failed"):
+            self.h.engine.start("cut", "one")
+        self.h.engine._invoke = original
+        self.assertIsNone(self.h.engine.registry.live(str(directory.resolve())))
+        run, view = self.h.start()
+        self.assertEqual(view["ready"], ["research", "score"])
+        self.assertEqual(self.h.engine.status(run)["run"], run)
+
+    def test_failed_begin_invoke_leaves_gpu_free(self):
+        run, view = self.h.start()
+        original = self.h.engine._invoke
+
+        def boom(value, run_id):
+            raise RuntimeError("checkpoint failed")
+
+        self.h.engine._invoke = boom
+        with self.assertRaisesRegex(RuntimeError, "checkpoint failed"):
+            self.h.engine.begin(run, "score", view["revision"])
+        self.h.engine._invoke = original
+        self.assertNotIn("holds", row(self.h.engine.status(run), "score"))
+        other, other_view = self.h.start("two")
+        begun = self.h.engine.begin(other, "score", other_view["revision"])
+        self.assertEqual(row(begun, "score")["holds"], ["gpu"])
+
+    def test_oversized_output_fails_record_with_path_and_limit(self):
+        run, view = self.h.start()
+        view = self.h.engine.begin(run, "research", view["revision"])
+        path = self.h.output(run, "research")
+        path.write_bytes(b"x" * 33)
+        original = ledger.EVIDENCE_LIMIT
+        ledger.EVIDENCE_LIMIT = 32
+        self.addCleanup(lambda: setattr(ledger, "EVIDENCE_LIMIT", original))
+        with self.assertRaisesRegex(ValueError, r"research\.json is 33 bytes; evidence files "
+                                    r"are at most 32 bytes"):
+            self.h.engine.record(run, "research", view["revision"])
+
+    def test_cancel_drops_the_run_lock_entry(self):
+        run, view = self.h.start()
+        view = self.h.engine.cancel(run, view["revision"], "Brief withdrawn")
+        self.assertTrue(view["cancelled"])
+        self.assertNotIn(run, self.h.engine._locks)
 
     def test_start_offers_the_nodes_without_dependencies(self):
         run, view = self.h.start()
