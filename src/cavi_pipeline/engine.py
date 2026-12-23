@@ -63,9 +63,30 @@ class Engine:
         return {"configurable": {"thread_id": run}, "recursion_limit": RECURSION_LIMIT,
                 "max_concurrency": 1}
 
-    def _invoke(self, value, run):
-        with tracing_context(enabled=False):
-            self._app.invoke(value, self._config(run), durability="sync")
+    def _invoke(self, value, run, *, protected=()):
+        config = self._config(run)
+        try:
+            with tracing_context(enabled=False):
+                self._app.invoke(value, config, context=set(protected), durability="sync")
+        except BaseException as exc:
+            try:
+                snapshot = self._app.get_state(config)
+                if "nodes" in snapshot.values:
+                    # A pending step can still own resources from an attempt whose outcome
+                    # was never written. Keep those resources until the step is recovered.
+                    pending = set(protected)
+                    if "step" in snapshot.next:
+                        pending.update(node for node, item in snapshot.values["nodes"].items()
+                                       if item["status"] == "waiting")
+                    self._reconcile(snapshot.values, pending)
+            except Exception as recovery_error:
+                exc.add_note(f"Could not reconcile reservations for {run}: {recovery_error}")
+            raise
+
+    def _reconcile(self, values, protected):
+        keep = set(protected)
+        keep.update(node for node, item in values["nodes"].items() if item["status"] in ACTIVE)
+        self.registry.reconcile(values["run"], cancelled=values["cancelled"], keep=keep)
 
     def _lock(self, run):
         with self._guard:
@@ -144,9 +165,10 @@ class Engine:
             raise ValueError(f"Run {run} has no state in this store")
         return snapshot
 
-    def _apply(self, run, revision, decide, *, max_events=1, cancelled=False, cleanup=None):
+    def _apply(self, run, revision, decide, *, max_events=1, cancelled=False, cleanup=None,
+               protected=()):
         return apply(self, run, revision, decide, max_events=max_events, cancelled=cancelled,
-                     cleanup=cleanup, current_revision=CURRENT_REVISION)
+                     cleanup=cleanup, protected=protected, current_revision=CURRENT_REVISION)
 
     def _status(self, run, project) -> dict:
         return status_view(self, run, project)
@@ -263,7 +285,9 @@ class Engine:
                 raise ValueError(f"{node_id} is not ready: {reason}")
             if self.shared:
                 self._protect(graph, Path(values["run_dir"]))
-            self.registry.reserve(run, node_id, node.resources, self._outputs(node))
+            conflict = self.registry.conflict(run, node_id, node.resources, self._outputs(node))
+            if conflict:
+                raise ValueError(conflict)
             return {"nodes": {node_id: entry(status="running",
                                              attempt=nodes[node_id]["attempt"] + 1,
                                              detail=detail)}}
@@ -291,7 +315,6 @@ class Engine:
                                       {name: nodes[name]["receipt"] for name in node.depends})
             done = entry(status="done", attempt=item["attempt"], evidence=recorded,
                          receipt=ledger.receipt(recorded), note=note, detail=replacement)
-            self.registry.release(run, node_id)
             return {"nodes": {node_id: done}}
         return self._apply(run, revision, decide)
 
@@ -314,8 +337,6 @@ class Engine:
             failure = entry(status="uncertain" if uncertain else "failed",
                             attempt=item["attempt"], reason=reason,
                             detail=item.get("detail") if detail is KEEP else parse_detail(detail))
-            if not uncertain:
-                self.registry.release(run, node_id)
             return {"nodes": {node_id: failure}}
         return self._apply(run, revision, decide, cancelled=True)
 
@@ -330,7 +351,6 @@ class Engine:
             if item["status"] not in ("failed", "uncertain") and not waiting_step:
                 raise ValueError(f"{node_id} is {item['status']}; retry takes a failed or "
                                  "uncertain node, or a step that is waiting")
-            self.registry.release(run, node_id)
             return {"nodes": {node_id: entry(attempt=item["attempt"], detail=detail)}}
         return self._apply(run, revision, decide)
 
@@ -388,7 +408,6 @@ class Engine:
             kept = [node_id for node_id, item in nodes.items()
                     if item["status"] in ACTIVE
                     and (hold or graph.nodes[node_id].kind == "worker")]
-            self.registry.cancel_run(run, keep=kept)
             update = {}
             for node_id, item in nodes.items():
                 if node_id in kept:

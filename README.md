@@ -47,8 +47,11 @@ def write_report(run_dir: Path) -> None:
 
 root = Path(__file__).resolve().parent
 server = Server("my-pipeline", version="1")
-def confirm_approval(run, node, decision, reason):
-    return True  # replace with the host's person check
+
+
+def confirm_approval(run, node, decision, reason) -> bool:
+    # Return True only after a person confirms this decision in the host.
+    return False
 
 
 mount(
@@ -86,7 +89,7 @@ Configure your MCP client to launch `uv run --no-project python server.py` over 
 1. Call `workflow_start` with `graph` set to `cut` and `run_dir` set to `demo`.
 2. Call `workflow_begin` for `research` using the returned run ID and revision. Read `runs/demo/source.md` and write `{"claims": ["The demo has one source."]}` to `runs/demo/research.json`.
 3. Call `workflow_record` for `research` using the revision from `workflow_begin`. The engine writes `runs/demo/report.txt` and offers `review`.
-4. Read the report and call `workflow_approve` for `review` with decision `approve` and the latest revision. The run reports `complete: true`.
+4. Connect `confirm_approval` to the host's confirmation flow. Read the report, confirm the decision in the host, then call `workflow_approve` for `review` with decision `approve` and the latest revision. The run reports `complete: true`.
 
 ## Graph files
 

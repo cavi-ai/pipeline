@@ -7,7 +7,7 @@ from pathlib import Path
 from cavi_mcp_core.server import Server
 from mcp import Client
 
-from cavi_pipeline import Engine, mount, register
+from cavi_pipeline import Engine, Graph, Node, mount, register
 
 FIXTURES = Path(__file__).parent / "fixtures" / "graphs"
 
@@ -164,6 +164,38 @@ class ToolTests(unittest.TestCase):
         status = asyncio.run(session(server, [
             ("workflow_status", {"run": view_run["run"]})]))[1]
         self.assertEqual(view(status)["ready"], ["review"])
+
+    def test_approval_requires_an_explicit_true_from_the_callback(self):
+        graph = Graph("review", {"review": Node("review", "approval")})
+        engine = Engine({graph.id: graph}, {}, store=self.root / "approval.sqlite",
+                        runs=self.root / "runs")
+        self.addCleanup(engine.close)
+        current = engine.start("review", "one")
+        request = {"run": current["run"], "node": "review", "revision": current["revision"],
+                   "decision": "approve"}
+        confirmed = False
+        calls = []
+
+        async def confirm(run, node, decision, reason):
+            calls.append((run, node, decision, reason))
+            return confirmed
+
+        server = Server("async-approval", version="1")
+        register(server, lambda: engine, approve=confirm)
+        truthy = Server("truthy-approval", version="1")
+        register(truthy, lambda: engine, approve=lambda *_: "yes")
+
+        for app in (server, truthy):
+            refused = asyncio.run(session(app, [("workflow_approve", request)]))[1]
+            self.assertTrue(refused.is_error)
+            self.assertIn("A person has not confirmed", refused.content[0].text)
+            self.assertEqual(engine.status(current["run"])["revision"], current["revision"])
+
+        confirmed = True
+        approved = asyncio.run(session(server, [("workflow_approve", request)]))[1]
+        self.assertFalse(approved.is_error, approved.content[0].text)
+        self.assertTrue(view(approved)["complete"])
+        self.assertEqual(calls, [(current["run"], "review", "approve", None)] * 2)
 
     def test_workflow_list_pages_runs(self):
         for name in ("two", "three"):

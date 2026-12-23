@@ -1,6 +1,7 @@
 """The workflow tools a pipeline MCP server mounts."""
 
 import asyncio
+from inspect import isawaitable
 from typing import Annotated, Any, Literal
 
 from cavi_mcp_core.contracts import Result
@@ -61,7 +62,7 @@ def register(server, engine, *, approve=None) -> None:
 
     Use it when the store or runs directory is only known once a tool is called; an error
     ``engine()`` raises is the tool's error. ``approve(run, node, decision, reason)`` must
-    return true before ``workflow_approve`` records a decision.
+    return ``True`` before ``workflow_approve`` records a decision. The callback may be async.
     """
 
     def call(method, *args, **options):
@@ -139,7 +140,9 @@ def register(server, engine, *, approve=None) -> None:
         if approve is None:
             raise ValueError("workflow_approve needs a host approve callback")
         allowed = await asyncio.to_thread(approve, run, node, decision, reason)
-        if not allowed:
+        if isawaitable(allowed):
+            allowed = await allowed
+        if allowed is not True:
             raise ValueError("A person has not confirmed this approval decision")
         return StatusResult.model_validate(
             await call("approve", run, node, revision, decision == "approve", reason))

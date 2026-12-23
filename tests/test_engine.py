@@ -6,6 +6,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from threading import Event
+from unittest.mock import patch
 
 from cavi_pipeline import Engine, Graph, Node, ledger, load_directory
 
@@ -129,7 +130,7 @@ class EngineTests(unittest.TestCase):
         run, view = self.h.start()
         original = self.h.engine._invoke
 
-        def boom(value, run_id):
+        def boom(value, run_id, **options):
             raise RuntimeError("checkpoint failed")
 
         self.h.engine._invoke = boom
@@ -139,6 +140,66 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn("holds", row(self.h.engine.status(run), "score"))
         other, other_view = self.h.start("two")
         begun = self.h.engine.begin(other, "score", other_view["revision"])
+        self.assertEqual(row(begun, "score")["holds"], ["gpu"])
+
+    def test_failed_record_write_keeps_the_gpu_held_until_retry(self):
+        run, view = self.h.start()
+        other, other_view = self.h.start("two")
+        engine, competitor = self.h.engine, self.h.open()
+        self.addCleanup(competitor.close)
+        view = engine.begin(run, "score", view["revision"])
+        self.h.write(run, "score")
+        put_writes, put = engine._saver.put_writes, engine._saver.put
+
+        def check_before_write(config, writes, task_id, task_path=""):
+            for channel, value in writes:
+                if channel == "nodes" and value.get("score", {}).get("status") == "done":
+                    with self.assertRaisesRegex(ValueError, f"gpu is held by run {run}"):
+                        competitor.begin(other, "score", other_view["revision"])
+                    raise RuntimeError("checkpoint failed")
+            return put_writes(config, writes, task_id, task_path)
+
+        def reject_checkpoint(config, checkpoint, metadata, versions):
+            nodes = checkpoint["channel_values"].get("nodes", {})
+            if nodes.get("score", {}).get("status") == "done":
+                raise RuntimeError("checkpoint failed")
+            return put(config, checkpoint, metadata, versions)
+
+        with (patch.object(engine._saver, "put_writes", side_effect=check_before_write),
+              patch.object(engine._saver, "put", side_effect=reject_checkpoint),
+              self.assertRaisesRegex(RuntimeError, "checkpoint failed")):
+            engine.record(run, "score", view["revision"])
+
+        current = engine.status(run)
+        self.assertEqual(row(current, "score")["status"], "running")
+        self.assertEqual(row(current, "score")["holds"], ["gpu"])
+        view = engine.record(run, "score", current["revision"])
+        self.assertEqual(row(view, "score")["status"], "done")
+        self.assertNotIn("holds", row(view, "score"))
+        begun = competitor.begin(other, "score", other_view["revision"])
+        self.assertEqual(row(begun, "score")["holds"], ["gpu"])
+
+    def test_failed_schedule_does_not_restore_a_recorded_nodes_gpu(self):
+        run, view = self.h.start()
+        engine = self.h.engine
+        view = engine.begin(run, "score", view["revision"])
+        self.h.write(run, "score")
+        excluded = engine._excluded
+
+        def fail_after_record(graph, values, nodes):
+            if nodes["score"]["status"] == "done":
+                raise RuntimeError("scheduler failed")
+            return excluded(graph, values, nodes)
+
+        with (patch.object(engine, "_excluded", side_effect=fail_after_record),
+              self.assertRaisesRegex(RuntimeError, "scheduler failed")):
+            engine.record(run, "score", view["revision"])
+
+        recorded = engine.status(run)
+        self.assertEqual(row(recorded, "score")["status"], "done")
+        self.assertNotIn("holds", row(recorded, "score"))
+        other, other_view = self.h.start("two")
+        begun = engine.begin(other, "score", other_view["revision"])
         self.assertEqual(row(begun, "score")["holds"], ["gpu"])
 
     def test_oversized_output_fails_record_with_path_and_limit(self):
@@ -152,6 +213,16 @@ class EngineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"research\.json is 33 bytes; evidence files "
                                     r"are at most 32 bytes"):
             self.h.engine.record(run, "research", view["revision"])
+
+    def test_oversized_recorded_output_is_stale_and_run_can_be_cancelled(self):
+        run, _ = self.h.start()
+        with patch.object(ledger, "EVIDENCE_LIMIT", 32):
+            self.h.finish(run, "research", '{"claims": ["A source"]}')
+            self.h.output(run, "research").write_bytes(b"x" * 33)
+            view = self.h.engine.status(run)
+            self.assertEqual(view["stale"], ["research"])
+            view = self.h.engine.cancel(run, view["revision"], "Brief withdrawn")
+        self.assertTrue(view["cancelled"])
 
     def test_cancel_drops_the_run_lock_entry(self):
         run, view = self.h.start()

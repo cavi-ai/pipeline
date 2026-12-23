@@ -84,9 +84,12 @@ def start_run(engine, graph_id, run_dir, level=None, *, document=None, project=N
                     engine._write_graph(directory / GRAPH_FILE, raw)
         try:
             engine._invoke(initial, run)
-        except BaseException:
-            engine.registry.discard_run(run)
-            if created:
-                shutil.rmtree(directory)
+        except BaseException as exc:
+            if engine._saver.get_tuple(engine._config(run)) is None:
+                engine.registry.discard_run(run)
+                if created:
+                    shutil.rmtree(directory)
+            else:
+                exc.add_note(f"Run {run} has a checkpoint and can be recovered by run ID")
             raise
         return engine._status(run, project)

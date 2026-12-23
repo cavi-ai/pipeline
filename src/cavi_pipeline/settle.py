@@ -10,7 +10,7 @@ CURRENT_REVISION = object()
 
 
 def settle(engine, run, node_id, include):
-    wanted, checked, retried = set(), set(), set()
+    wanted, checked, retried, protected = set(), set(), set(), set()
     reasons = {}
     reservations = ExitStack()
 
@@ -33,6 +33,7 @@ def settle(engine, run, node_id, include):
             outputs = engine._outputs(spec)
             if outputs:
                 engine.registry.reserve(run, current, (), outputs)
+                protected.add(current)
                 reservations.callback(engine.registry.release, run, current)
             try:
                 recorded = engine._evidence(spec, root, upstream)
@@ -45,8 +46,6 @@ def settle(engine, run, node_id, include):
                 receipt = ledger.receipt(recorded)
                 if item["status"] == "done" and item["receipt"] == receipt:
                     continue
-                if not outputs:
-                    engine.registry.release(run, current)
                 next_entry = entry(
                     status="done", attempt=item["attempt"] + 1, evidence=recorded,
                     receipt=receipt)
@@ -75,7 +74,7 @@ def settle(engine, run, node_id, include):
 
     # Steps can unblock another layer of agents on each scheduler pass.
     status = engine._apply(run, CURRENT_REVISION, decide, max_events=MAX_NODES + 1,
-                           cleanup=reservations)
+                           cleanup=reservations, protected=protected)
     for row in status["nodes"]:
         name, kind, state = row["id"], row["kind"], row["status"]
         if name not in wanted or state == "done":

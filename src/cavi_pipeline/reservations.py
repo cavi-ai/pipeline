@@ -158,13 +158,13 @@ class Registry:
                               "GROUP BY id ORDER BY created, id").fetchall()
         return [dict(zip(("id", "title", "runs"), row, strict=True)) for row in rows]
 
-    def cancel_run(self, run, keep=()):
-        """Mark the run cancelled and release everything it holds except the ``keep`` nodes'."""
+    def reconcile(self, run, *, cancelled, keep):
+        """Release inactive reservations after their checkpoint becomes durable."""
         with self._transaction() as db:
-            db.execute("UPDATE runs SET state = 'cancelled' WHERE run = ?", (run,))
-            kept = list(keep)
+            if cancelled:
+                db.execute("UPDATE runs SET state = 'cancelled' WHERE run = ?", (run,))
             db.execute("DELETE FROM reservations WHERE run = ? AND node NOT IN "
-                       f"({', '.join('?' * len(kept))})", (run, *kept))
+                       f"({', '.join('?' * len(keep))})", (run, *keep))
 
     def discard_run(self, run):
         """Remove a run that never received a checkpoint."""
@@ -172,24 +172,6 @@ class Registry:
             db.execute("DELETE FROM reservations WHERE run = ?", (run,))
             db.execute("DELETE FROM run_projects WHERE run = ?", (run,))
             db.execute("DELETE FROM runs WHERE run = ?", (run,))
-
-    def snapshot_run(self, run) -> tuple[str, list[tuple]]:
-        """The run state and reservation rows to restore if a checkpoint write fails."""
-        with self._transaction() as db:
-            row = db.execute("SELECT state FROM runs WHERE run = ?", (run,)).fetchone()
-            if row is None:
-                raise ValueError(f"Unknown run {run}")
-            held = db.execute("SELECT resource, run, node, at FROM reservations WHERE run = ? "
-                              "ORDER BY resource", (run,)).fetchall()
-        return row[0], [tuple(item) for item in held]
-
-    def restore_run(self, run, snapshot):
-        """Put ``run`` back to ``snapshot_run`` after a failed checkpoint write."""
-        state, held = snapshot
-        with self._transaction() as db:
-            db.execute("UPDATE runs SET state = ? WHERE run = ?", (state, run))
-            db.execute("DELETE FROM reservations WHERE run = ?", (run,))
-            db.executemany("INSERT INTO reservations VALUES (?, ?, ?, ?)", held)
 
     @staticmethod
     def _overlap(left, right):
