@@ -120,7 +120,7 @@ A graph may list `levels`, 2 to 8 names from lowest to highest, such as `["draft
 |---|---|
 | `workflow_list` | Graphs, their nodes, the projects, and a page of runs (50 by default), or one project's runs |
 | `workflow_project` | Create a project, or return the existing one; `workflow_start` and `workflow_list` take its id |
-| `workflow_start` | Start a run of a graph in a directory under the runs workspace, at a level when the graph has levels |
+| `workflow_start` | Start a graph in an existing run directory. In a shared workspace, use a new directory |
 | `workflow_status` | Every node, ready nodes and their tasks, stale nodes, the current revision |
 | `workflow_evidence` | The inputs the run sealed and the files and receipts each done node recorded |
 | `workflow_begin` | Reserve a ready agent node's resources and mark it running |
@@ -142,7 +142,9 @@ A server tool that writes a node's outputs itself gates on the engine instead of
 | `engine.adopt(graph, run_dir)` | The live run in a run directory, started when it has none |
 | `engine.require(run, node)` | Settle every node `node` depends on and raise the first that is not done |
 | `engine.check(run, node)` | Settle `node` and every node it depends on and raise the first that is not done |
-| `live_run(store, run_dir, graph=None)` | The live run in a run directory, read from the store file without an engine; None when the store does not exist |
+| `live_run(store, run_dir, graph=None)` | Look up a live run in a SQLite store opened read-only. Returns `None` if the store is missing or no run matches |
+
+Pass an absolute `run_dir` to `live_run` or a path relative to the current working directory. Pass `graph` to restrict the lookup to one graph. A lookup in a store without project support returns matching runs with `project=None`.
 
 Settling records an eligible agent node done when its dependencies are done and its outputs and check pass. In a shared workspace, settling reserves outputs while it checks them and runs steps they unblock. Running and uncertain agents keep their attempts and reservations. A failed check returns a completed agent to waiting and invalidates nodes that depend on it. The scheduler runs ready steps, including previously blocked steps whose resources are now free. Approval nodes still require a decision. A call that changes nothing keeps the revision.
 
