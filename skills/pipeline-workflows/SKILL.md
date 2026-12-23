@@ -19,7 +19,7 @@ A graph with `levels` runs the nodes up to the run's level; the rest show `defer
 ## Loop
 
 1. `workflow_list` names the graphs and the runs already in the store. Resume a live run with `workflow_status` instead of starting another; a run directory holds one live run.
-2. `workflow_start` with the graph and the run directory, relative to the runs workspace.
+2. `workflow_start` with the graph and a run directory relative to the runs workspace. Choose a new directory in a shared workspace or an existing directory otherwise.
 3. Read `ready` and `tasks`. Each task gives the node's inputs, outputs and instructions.
 4. For an agent node: `workflow_begin`, do the task, write every listed output, `workflow_record`. A refused record names what to fix and leaves the node running; fix it and record again.
 5. Repeat from the returned status until `complete` is true.
