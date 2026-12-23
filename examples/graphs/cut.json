@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "id": "cut",
+  "nodes": [
+    {"id": "research", "kind": "agent", "inputs": ["source.md"],
+     "outputs": {"notes": "research.json"}, "check": "read_claims",
+     "task": "Read source.md and write a JSON object with a claims list to research.json."},
+    {"id": "report", "kind": "step", "depends": ["research"],
+     "outputs": {"report": "report.txt"}, "run": "write_report"},
+    {"id": "review", "kind": "approval", "depends": ["report"]}
+  ]
+}

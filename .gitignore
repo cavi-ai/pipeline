@@ -9,3 +9,8 @@ build/
 .quarantine/
 .worktrees/
 .DS_Store
+examples/pipeline.sqlite
+examples/pipeline.sqlite-wal
+examples/pipeline.sqlite-shm
+examples/pipeline.sqlite.locks/
+examples/runs/

@@ -2,26 +2,24 @@
 
 import hashlib
 import os
-import sqlite3
 import threading
 from pathlib import Path
 
 from cavi_mcp_core.files import inside, parse_json, read_bytes
 from cavi_mcp_core.lock import FileLock
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langsmith import tracing_context
 
 from . import ledger
 from .apply import apply
 from .nodes import ACTIVE, KEEP, entry, ready, why_not_ready, writable
 from .nodes import detail as parse_detail
-from .reservations import Registry
 from .schedule import compile_app
 from .settle import CURRENT_REVISION, settle
 from .spec import GRAPH_LIMIT, MAX_NODES, parse
 from .start import GRAPH_FILE, start_run
 from .start import project_id as _project_id
 from .status import status_view
+from .store import open_store
 from .workspace import protect
 
 # Two supersteps per step that finishes in one event, and the schedule and wait around them.
@@ -44,20 +42,16 @@ class Engine:
         for graph in self.graphs.values():
             self._admit(graph)
         self.runs_root = Path(runs).resolve(strict=True)
-        store = Path(store)
-        store.parent.mkdir(parents=True, exist_ok=True)
-        self._store_dir = store.parent.resolve(strict=True)
-        self._lock_dir = store.parent / f"{store.name}.locks"
-        self._lock_dir.mkdir(exist_ok=True)
-        self._db = sqlite3.connect(store, check_same_thread=False, timeout=30)
-        self._saver = SqliteSaver(self._db)
-        self._saver.setup()
-        self.registry = Registry(store, workspace=self.runs_root if shared else None)
+        self._store = open_store(store)
+        self._store_dir = self._store.store_dir
+        self._lock_dir = self._store.lock_dir
+        self._saver = self._store.saver
+        self.registry = self._store.registry(workspace=self.runs_root if shared else None)
         self._locks, self._guard, self._documents = {}, threading.Lock(), {}
         self._app = compile_app(self, self._saver)
 
     def close(self):
-        self._db.close()
+        self._store.close()
 
     def _config(self, run):
         return {"configurable": {"thread_id": run}, "recursion_limit": RECURSION_LIMIT,

@@ -4,11 +4,13 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from contextlib import chdir
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
 from cavi_pipeline import Engine, Graph, Node, ledger, load_directory
+from cavi_pipeline.store import SqliteStore
 
 FIXTURES = Path(__file__).parent / "fixtures" / "graphs"
 CHAIN = ("research", "outline", "script", "picture", "layout")
@@ -431,6 +433,22 @@ class EngineTests(unittest.TestCase):
         run, _ = self.h.start()
         before = self.h.finish(run, "research")
         self.h.reopen()
+        after = self.h.engine.status(run)
+        self.assertEqual(after["revision"], before["revision"])
+        self.assertEqual(statuses(after)["research"], "done")
+        self.assertEqual(statuses(self.h.finish(run, "outline"))["outline"], "done")
+
+    def test_relative_sqlite_store_resumes_the_run_after_chdir(self):
+        run, _ = self.h.start()
+        before = self.h.finish(run, "research")
+        self.h.engine.close()
+        with chdir(self.h.root):
+            store = SqliteStore(self.h.store.relative_to(self.h.root))
+        self.addCleanup(store.close)
+        self.h.engine = Engine(self.h.graphs, {
+            "cites_sources": self.h.cites_sources, "render": self.h.render,
+            "assemble": self.h.assemble, "publish": self.h.publish,
+        }, store=store, runs=self.h.runs)
         after = self.h.engine.status(run)
         self.assertEqual(after["revision"], before["revision"])
         self.assertEqual(statuses(after)["research"], "done")

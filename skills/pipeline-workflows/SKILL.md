@@ -24,6 +24,8 @@ A graph with `levels` runs the nodes up to the run's level; the rest show `defer
 4. For an agent node: `workflow_begin`, do the task, write every listed output, `workflow_record`. A refused record names what to fix and leaves the node running; fix it and record again.
 5. Repeat from the returned status until `complete` is true.
 
+`workflow_evidence` returns the sealed inputs and the hashes each done node recorded. Use it when you need to cite a receipt.
+
 To file a run under a project, `workflow_project` creates it; pass its id to `workflow_start` with a run directory inside `<project>/`, and to `workflow_list` to see only its runs.
 
 Every write takes the `revision` from the latest status. A refused revision means the run moved; read `workflow_status` and act on what it shows.
