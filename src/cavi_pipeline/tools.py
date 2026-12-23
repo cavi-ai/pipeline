@@ -43,6 +43,11 @@ class StatusResult(Result):
     level: str | None = None
 
 
+class EvidenceResult(Result):
+    sealed: dict[str, Any]
+    nodes: dict[str, Any]
+
+
 def mount(server, *, graphs, hooks, store, runs, shared=False, approve=None) -> Engine:
     """Add the workflow tools to ``server`` and return the engine behind them.
 
@@ -98,6 +103,11 @@ def register(server, engine, *, approve=None) -> None:
     async def workflow_status(run: str) -> StatusResult:
         """Show every node of a run, what is ready, what went stale, and the current revision."""
         return StatusResult.model_validate(await call("status", run))
+
+    @server.tool(annotations=READ_ONLY)
+    async def workflow_evidence(run: str) -> EvidenceResult:
+        """Show the inputs the run sealed and the files and receipts each done node recorded."""
+        return EvidenceResult.model_validate(await call("evidence", run))
 
     @server.tool(annotations=WRITES)
     async def workflow_begin(run: str, node: str, revision: str) -> StatusResult:

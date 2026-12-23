@@ -65,8 +65,10 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(set(names), {
             "workflow_list", "workflow_start", "workflow_status", "workflow_begin",
             "workflow_record", "workflow_fail", "workflow_retry", "workflow_approve",
-            "workflow_escalate", "workflow_cancel", "workflow_project"})
+            "workflow_escalate", "workflow_cancel", "workflow_project",
+            "workflow_evidence"})
         self.assertTrue(names["workflow_status"].annotations.read_only_hint)
+        self.assertTrue(names["workflow_evidence"].annotations.read_only_hint)
         self.assertTrue(names["workflow_cancel"].annotations.destructive_hint)
         self.assertEqual(view(listed)["graphs"][0]["id"], "cut")
         run = view(started)
@@ -125,6 +127,29 @@ class ToolTests(unittest.TestCase):
                                   "revision": current["revision"], "decision": "approve"})]))[1]
         self.assertFalse(approved.is_error, approved.content[0].text)
         self.assertTrue(view(approved)["complete"])
+
+    def test_workflow_evidence_returns_research_sha256_after_record(self):
+        started = asyncio.run(session(self.server, [
+            ("workflow_start", {"graph": "cut", "run_dir": "one"})]))[1]
+        current = view(started)
+        begun = asyncio.run(session(self.server, [
+            ("workflow_begin", {"run": current["run"], "node": "research",
+                                "revision": current["revision"]})]))[1]
+        current = view(begun)
+        notes = Path(current["run_dir"]) / "research.json"
+        notes.write_text('{"claims": ["Line one."]}')
+        recorded = asyncio.run(session(self.server, [
+            ("workflow_record", {"run": current["run"], "node": "research",
+                                 "revision": current["revision"]})]))[1]
+        self.assertFalse(recorded.is_error, recorded.content[0].text)
+        evidence = asyncio.run(session(self.server, [
+            ("workflow_evidence", {"run": current["run"]})]))[1]
+        self.assertFalse(evidence.is_error, evidence.content[0].text)
+        payload = view(evidence)
+        digest = payload["nodes"]["research"]["files"]["research.json"]["sha256"]
+        self.assertEqual(digest, self.engine.evidence(current["run"])["nodes"]["research"]
+                         ["files"]["research.json"]["sha256"])
+        self.assertEqual(len(digest), 64)
 
     def test_unconfirmed_approve_leaves_review_ready(self):
         server = Server("plain", version="1")

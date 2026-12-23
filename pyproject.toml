@@ -41,7 +41,7 @@ source = "vcs"
 packages = ["src/cavi_pipeline"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/skills", "/README.md", "/LICENSE", "/pyproject.toml"]
+include = ["/src", "/tests", "/skills", "/examples", "/README.md", "/LICENSE", "/pyproject.toml"]
 
 [tool.ruff]
 line-length = 100

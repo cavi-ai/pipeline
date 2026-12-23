@@ -9,6 +9,7 @@ from threading import Event
 from unittest.mock import patch
 
 from cavi_pipeline import Engine, Graph, Node, ledger, load_directory
+from cavi_pipeline.store import SqliteStore
 
 FIXTURES = Path(__file__).parent / "fixtures" / "graphs"
 CHAIN = ("research", "outline", "script", "picture", "layout")
@@ -435,6 +436,19 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(after["revision"], before["revision"])
         self.assertEqual(statuses(after)["research"], "done")
         self.assertEqual(statuses(self.h.finish(run, "outline"))["outline"], "done")
+
+    def test_sqlite_store_adapter_resumes_the_run(self):
+        run, _ = self.h.start()
+        before = self.h.finish(run, "research")
+        self.h.engine.close()
+        store = SqliteStore(self.h.store)
+        self.h.engine = Engine(self.h.graphs, {
+            "cites_sources": self.h.cites_sources, "render": self.h.render,
+            "assemble": self.h.assemble, "publish": self.h.publish,
+        }, store=store, runs=self.h.runs)
+        after = self.h.engine.status(run)
+        self.assertEqual(after["revision"], before["revision"])
+        self.assertEqual(statuses(after)["research"], "done")
 
     def test_cancel_releases_resources_and_ends_the_run(self):
         run, view = self.h.start()

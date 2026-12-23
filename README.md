@@ -86,6 +86,8 @@ Save this as `graphs/cut.json`.
 
 Configure your MCP client to launch `uv run --no-project python server.py` over stdio from this directory.
 
+The same cut server is in `examples/server.py` with `examples/graphs/cut.json`. From `examples/`, launch `uv run --no-project python server.py`.
+
 1. Call `workflow_start` with `graph` set to `cut` and `run_dir` set to `demo`.
 2. Call `workflow_begin` for `research` using the returned run ID and revision. Read `runs/demo/source.md` and write `{"claims": ["The demo has one source."]}` to `runs/demo/research.json`.
 3. Call `workflow_record` for `research` using the revision from `workflow_begin`. The engine writes `runs/demo/report.txt` and offers `review`.
@@ -120,6 +122,7 @@ A graph may list `levels`, 2 to 8 names from lowest to highest, such as `["draft
 | `workflow_project` | Create a project, or return the existing one; `workflow_start` and `workflow_list` take its id |
 | `workflow_start` | Start a run of a graph in a directory under the runs workspace, at a level when the graph has levels |
 | `workflow_status` | Every node, ready nodes and their tasks, stale nodes, the current revision |
+| `workflow_evidence` | The inputs the run sealed and the files and receipts each done node recorded |
 | `workflow_begin` | Reserve a ready agent node's resources and mark it running |
 | `workflow_record` | Mark a running agent node done once its outputs exist and its check passes |
 | `workflow_fail` | Mark a running agent failed or uncertain, or resolve an uncertain agent or step |
@@ -171,6 +174,7 @@ Server code dispatches worker nodes through the same methods the tools use, with
 - A ready node whose resource another node holds shows `blocked` with the holder, and starts on a later write once the resource is free.
 - Failing an uncertain node records that its outcome is known and releases its resources.
 - A run directory holds one live run. Runs survive a server restart; a new engine on the same store continues them.
+- `store` is a SQLite file by default. Pass a `SqliteStore` to keep checkpoints and the registry behind that adapter.
 - A run started with a project starts in a subfolder of `<project>/` under the runs workspace, and its status and `workflow_list` show the project. Project ids are 1 to 64 lowercase letters, digits and hyphens, starting with a letter or digit.
 
 ## Skill
