@@ -263,6 +263,10 @@ class ToolTests(unittest.TestCase):
                    for name, schema in tool.input_schema.get("properties", {}).items()
                    if not schema.get("description")]
         self.assertEqual(missing, [])
+        start = next(tool for tool in listed if tool.name == "workflow_start")
+        description = start.input_schema["properties"]["run_dir"]["description"]
+        self.assertIn("new directory in a shared workspace", description)
+        self.assertIn("existing directory otherwise", description)
 
     def test_register_asks_for_the_engine_on_each_call(self):
         server = Server("later", version="1")

@@ -594,6 +594,9 @@ class EngineTests(unittest.TestCase):
         run, view = self.h.start()
         one = str(self.h.runs.resolve() / "one")
         self.assertEqual(live_run(self.h.store, one)["run"], run)
+        self.assertEqual(live_run(self.h.store, one + "/")["run"], run)
+        with chdir(self.h.runs):
+            self.assertEqual(live_run(self.h.store, "one")["run"], run)
         self.assertEqual(live_run(self.h.store, one, "cut")["graph"], "cut")
         self.assertIsNone(live_run(self.h.store, one, "score"))
         self.h.engine.cancel(run, view["revision"], "Brief withdrawn")
@@ -625,6 +628,7 @@ class EngineTests(unittest.TestCase):
         run, view = self.h.start("film/one", project="film")
         flat, _ = self.h.start("two")
         self.assertEqual(view["project"], "film")
+        self.assertEqual(live_run(self.h.store, view["run_dir"])["project"], "film")
 
         other = self.h.open()
         self.addCleanup(other.close)
@@ -671,6 +675,9 @@ class EngineTests(unittest.TestCase):
                        ("cut-0", "cut", existing, 1.0))
         db.close()
 
+        self.assertEqual(live_run(self.h.store, existing), {
+            "run": "cut-0", "graph": "cut", "run_dir": existing, "state": "live",
+            "created": 1.0, "project": None})
         self.h.reopen()
         self.assertEqual(self.h.engine.catalog()["runs"], [
             {"run": "cut-0", "graph": "cut", "run_dir": existing, "state": "live",

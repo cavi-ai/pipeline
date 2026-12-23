@@ -100,8 +100,9 @@ def register(server, engine, *, approve=None) -> None:
     async def workflow_start(
             graph: Annotated[str, Field(description="Graph id to start.")],
             run_dir: Annotated[str, Field(
-                description="Existing directory under the runs workspace; with project, a "
-                            "subdirectory of the project's folder.")],
+                description="Path under the runs workspace. Use a new directory in a shared "
+                            "workspace or an existing directory otherwise. With project, use "
+                            "a subdirectory of the project's folder.")],
             level: Annotated[str | None, Field(
                 description="Highest level to run; omit for the graph's lowest level.")] = None,
             project: Annotated[str | None, Field(

@@ -43,19 +43,27 @@ SELECT_RUNS = ("SELECT runs.run, graph, run_dir, state, created, project_id FROM
 def live_run(store, run_dir, graph=None) -> dict | None:
     """The live run in ``run_dir`` (of ``graph`` when given) that the SQLite file ``store`` holds.
 
+    Relative run directories resolve from the current working directory.
     It opens the store read-only and never creates it: None when the store does not exist, holds no
     such run, or keeps a write-ahead log in a directory this process cannot write.
     """
     path = Path(store).resolve()
     if not path.is_file():
         return None
-    sql, values = f"{SELECT_RUNS} WHERE run_dir = ? AND state = 'live'", [str(run_dir)]
+    where = "WHERE run_dir = ? AND state = 'live'"
+    values = [str(Path(run_dir).resolve())]
     if graph is not None:
-        sql += " AND graph = ?"
+        where += " AND graph = ?"
         values.append(graph)
     try:
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
-            row = db.execute(sql, values).fetchone()
+            # Read the schema and the run in one snapshot in case the engine upgrades the store.
+            db.execute("BEGIN")
+            has_projects = db.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' "
+                                      "AND name = 'run_projects'").fetchone()
+            select = (SELECT_RUNS if has_projects else
+                      "SELECT run, graph, run_dir, state, created, NULL FROM runs")
+            row = db.execute(f"{select} {where}", values).fetchone()
     except sqlite3.OperationalError as error:
         # In WAL mode a read can need sidecars that a read-only directory cannot provide.
         if error.sqlite_errorcode not in (sqlite3.SQLITE_READONLY_DIRECTORY,
