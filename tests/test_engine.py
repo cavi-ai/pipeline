@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from contextlib import chdir
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
@@ -437,11 +438,13 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(statuses(after)["research"], "done")
         self.assertEqual(statuses(self.h.finish(run, "outline"))["outline"], "done")
 
-    def test_sqlite_store_adapter_resumes_the_run(self):
+    def test_relative_sqlite_store_resumes_the_run_after_chdir(self):
         run, _ = self.h.start()
         before = self.h.finish(run, "research")
         self.h.engine.close()
-        store = SqliteStore(self.h.store)
+        with chdir(self.h.root):
+            store = SqliteStore(self.h.store.relative_to(self.h.root))
+        self.addCleanup(store.close)
         self.h.engine = Engine(self.h.graphs, {
             "cites_sources": self.h.cites_sources, "render": self.h.render,
             "assemble": self.h.assemble, "publish": self.h.publish,
@@ -449,6 +452,7 @@ class EngineTests(unittest.TestCase):
         after = self.h.engine.status(run)
         self.assertEqual(after["revision"], before["revision"])
         self.assertEqual(statuses(after)["research"], "done")
+        self.assertEqual(statuses(self.h.finish(run, "outline"))["outline"], "done")
 
     def test_cancel_releases_resources_and_ends_the_run(self):
         run, view = self.h.start()

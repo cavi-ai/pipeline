@@ -12,7 +12,7 @@ class SqliteStore:
     """Local SQLite checkpoints, registry rows, and run lock files."""
 
     def __init__(self, path):
-        path = Path(path)
+        path = Path(path).absolute()
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self.store_dir = path.parent.resolve(strict=True)
