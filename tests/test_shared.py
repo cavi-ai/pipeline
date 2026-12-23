@@ -83,6 +83,36 @@ class SharedWorkspaceTests(unittest.TestCase):
         self.assertEqual({item["run"] for item in self.engine.catalog("film")["runs"]},
                          {first["run"], second["run"]})
 
+    def test_failed_start_keeps_the_checkpoint_and_shared_run_directory(self):
+        document = {"version": 1, "id": "render", "nodes": [
+            {"id": "render", "kind": "step", "run": "render", "resources": ["studio"]},
+            {"id": "review", "kind": "approval", "depends": ["render"]},
+        ]}
+        rendered = []
+        self.engine.hooks["render"] = rendered.append
+        self.engine.project("film")
+        excluded = self.engine._excluded
+
+        def fail_after_step(graph, values, nodes):
+            if nodes["render"]["status"] == "done":
+                raise RuntimeError("scheduler failed")
+            return excluded(graph, values, nodes)
+
+        with (patch.object(self.engine, "_excluded", side_effect=fail_after_step),
+              self.assertRaisesRegex(RuntimeError, "scheduler failed")):
+            self.start("film/one", level=None, value=document, project="film")
+
+        [registered] = self.engine.catalog("film")["runs"]
+        run = registered["run"]
+        self.assertTrue((self.workspace / "film" / "one" / "graph.json").is_file())
+        self.assertEqual(row(self.engine.status(run), "render")["status"], "done")
+        self.assertNotIn("holds", row(self.engine.status(run), "render"))
+        with self.assertRaisesRegex(ValueError, "approval nodes are not settled"):
+            self.engine.check(run, "review")
+        revision = self.engine.status(run)["revision"]
+        self.assertTrue(self.engine.approve(run, "review", revision, True)["complete"])
+        self.assertEqual(rendered, [self.workspace])
+
     def test_inputs_are_sealed_when_the_run_starts(self):
         view = self.start()
         (self.workspace / "brief.json").write_text('{"seed": 2}')

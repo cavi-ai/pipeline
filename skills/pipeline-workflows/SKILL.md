@@ -12,7 +12,7 @@ A pipeline server that mounts the engine exposes one graph per workflow. A run o
 - `agent`: you do the work. `workflow_begin`, write the node's outputs, then `workflow_record`. When the server's own tools wrote the outputs, those tools record the node; read `workflow_status` after them.
 - `step`: the engine runs it as soon as it is ready. You only see the result.
 - `worker`: the server's own tools dispatch it; the workflow tools refuse to write it. Use the tools the server names for it, then read `workflow_status`.
-- `approval`: a person decides. Ask them, then `workflow_approve` with `approve` or `reject` and their reason.
+- `approval`: a person decides. Ask them, then `workflow_approve` with `approve` or `reject` and their reason. The host confirms that person before the tool records the decision.
 
 A graph with `levels` runs the nodes up to the run's level; the rest show `deferred`. Start at the level the task needs and `workflow_escalate` when it needs more.
 

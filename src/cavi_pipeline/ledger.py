@@ -6,12 +6,20 @@ import os
 
 from cavi_mcp_core.files import digest, inside
 
+EVIDENCE_LIMIT = 64 * 1024 * 1024
+
 
 def _fingerprint(run_dir, relative):
     path = inside(run_dir, relative, strict=True)
     try:
         info = path.stat()
-        sha256 = digest(path, limit=None)
+    except FileNotFoundError:
+        return None
+    if info.st_size > EVIDENCE_LIMIT:
+        raise ValueError(f"{relative} is {info.st_size} bytes; evidence files are at most "
+                         f"{EVIDENCE_LIMIT} bytes")
+    try:
+        sha256 = digest(path, limit=EVIDENCE_LIMIT)
     except FileNotFoundError:
         return None
     except ValueError as exc:
@@ -26,7 +34,10 @@ def _matches(run_dir, relative, recorded):
         return False
     if (info.st_size, info.st_mtime_ns) == (recorded["size"], recorded["mtime_ns"]):
         return True
-    current = _fingerprint(run_dir, relative)
+    try:
+        current = _fingerprint(run_dir, relative)
+    except ValueError:
+        return False
     return current is not None and current["sha256"] == recorded["sha256"]
 
 

@@ -110,13 +110,26 @@ class Registry:
                              (run_dir,)).fetchone()
         return self._run_row(row)
 
-    def runs(self, project=None) -> list[dict]:
+    def runs(self, project=None, *, limit=None, cursor=None) -> list[dict]:
+        """Runs oldest first. ``cursor`` is the last run id of the previous page."""
         with self._transaction() as db:
-            if project is None:
-                rows = db.execute(f"{SELECT_RUNS} ORDER BY created").fetchall()
-            else:
-                rows = db.execute(f"{SELECT_RUNS} WHERE project_id = ? ORDER BY created",
-                                  (project,)).fetchall()
+            clauses, values = [], []
+            if project is not None:
+                clauses.append("project_id = ?")
+                values.append(project)
+            if cursor is not None:
+                row = db.execute("SELECT created, run FROM runs WHERE run = ?",
+                                 (cursor,)).fetchone()
+                if row is None:
+                    raise ValueError(f"Unknown run cursor {cursor}")
+                clauses.append("(created > ? OR (created = ? AND runs.run > ?))")
+                values.extend((row[0], row[0], row[1]))
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            sql = f"{SELECT_RUNS}{where} ORDER BY created, runs.run"
+            if limit is not None:
+                sql += " LIMIT ?"
+                values.append(limit)
+            rows = db.execute(sql, values).fetchall()
         return [self._run_row(row) for row in rows]
 
     @staticmethod
@@ -145,19 +158,20 @@ class Registry:
                               "GROUP BY id ORDER BY created, id").fetchall()
         return [dict(zip(("id", "title", "runs"), row, strict=True)) for row in rows]
 
-    def cancel_run(self, run, keep=()):
-        """Mark the run cancelled and release everything it holds except the ``keep`` nodes'."""
+    def reconcile(self, run, *, cancelled, keep):
+        """Release inactive reservations after their checkpoint becomes durable."""
         with self._transaction() as db:
-            db.execute("UPDATE runs SET state = 'cancelled' WHERE run = ?", (run,))
-            kept = list(keep)
+            if cancelled:
+                db.execute("UPDATE runs SET state = 'cancelled' WHERE run = ?", (run,))
             db.execute("DELETE FROM reservations WHERE run = ? AND node NOT IN "
-                       f"({', '.join('?' * len(kept))})", (run, *kept))
+                       f"({', '.join('?' * len(keep))})", (run, *keep))
 
-    def holder(self, resource):
-        """The (run, node) holding ``resource``, or None."""
+    def discard_run(self, run):
+        """Remove a run that never received a checkpoint."""
         with self._transaction() as db:
-            return db.execute("SELECT run, node FROM reservations WHERE resource = ?",
-                              (resource,)).fetchone()
+            db.execute("DELETE FROM reservations WHERE run = ?", (run,))
+            db.execute("DELETE FROM run_projects WHERE run = ?", (run,))
+            db.execute("DELETE FROM runs WHERE run = ?", (run,))
 
     @staticmethod
     def _overlap(left, right):
