@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
-from cavi_pipeline import Engine, Graph, Node, ledger, load_directory
+from cavi_pipeline import Engine, Graph, Node, ledger, live_run, load_directory
 from cavi_pipeline.store import SqliteStore
 
 FIXTURES = Path(__file__).parent / "fixtures" / "graphs"
@@ -589,6 +589,18 @@ class EngineTests(unittest.TestCase):
         fresh = self.h.engine.adopt("cut", "one")
         self.assertNotEqual(fresh, run)
         self.assertEqual(self.h.engine.status(fresh)["ready"], ["research", "score"])
+
+    def test_live_run_reads_the_store_without_creating_it(self):
+        run, view = self.h.start()
+        one = str(self.h.runs.resolve() / "one")
+        self.assertEqual(live_run(self.h.store, one)["run"], run)
+        self.assertEqual(live_run(self.h.store, one, "cut")["graph"], "cut")
+        self.assertIsNone(live_run(self.h.store, one, "score"))
+        self.h.engine.cancel(run, view["revision"], "Brief withdrawn")
+        self.assertIsNone(live_run(self.h.store, one))
+        missing = self.h.store.with_name("missing.sqlite")
+        self.assertIsNone(live_run(missing, one))
+        self.assertFalse(missing.exists())
 
     def test_adopt_refuses_a_live_run_filed_under_another_project(self):
         self.h.engine.project("film")

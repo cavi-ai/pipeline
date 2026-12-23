@@ -257,6 +257,13 @@ class ToolTests(unittest.TestCase):
         self.assertEqual([item["run"] for item in listed["runs"]], [view(started)["run"]])
         self.assertEqual(listed["projects"], [{"id": "film", "title": "Film", "runs": 1}])
 
+    def test_every_tool_argument_has_a_description(self):
+        listed = asyncio.run(session(self.server, []))[0]
+        missing = [(tool.name, name) for tool in listed
+                   for name, schema in tool.input_schema.get("properties", {}).items()
+                   if not schema.get("description")]
+        self.assertEqual(missing, [])
+
     def test_register_asks_for_the_engine_on_each_call(self):
         server = Server("later", version="1")
 

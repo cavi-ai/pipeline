@@ -2,7 +2,7 @@
 
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath
 
 # Output paths are held under this prefix; resource names are identifiers and never contain it.
@@ -38,6 +38,31 @@ RUN_COLUMNS = ("run", "graph", "run_dir", "state", "created", "project")
 # A run without a run_projects row belongs to no project.
 SELECT_RUNS = ("SELECT runs.run, graph, run_dir, state, created, project_id FROM runs "
                "LEFT JOIN run_projects ON run_projects.run = runs.run")
+
+
+def live_run(store, run_dir, graph=None) -> dict | None:
+    """The live run in ``run_dir`` (of ``graph`` when given) that the SQLite file ``store`` holds.
+
+    It opens the store read-only and never creates it: None when the store does not exist, holds no
+    such run, or keeps a write-ahead log in a directory this process cannot write.
+    """
+    path = Path(store).resolve()
+    if not path.is_file():
+        return None
+    sql, values = f"{SELECT_RUNS} WHERE run_dir = ? AND state = 'live'", [str(run_dir)]
+    if graph is not None:
+        sql += " AND graph = ?"
+        values.append(graph)
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
+            row = db.execute(sql, values).fetchone()
+    except sqlite3.OperationalError as error:
+        # In WAL mode a read can need sidecars that a read-only directory cannot provide.
+        if error.sqlite_errorcode not in (sqlite3.SQLITE_READONLY_DIRECTORY,
+                                          sqlite3.SQLITE_READONLY_CANTINIT):
+            raise
+        return None
+    return None if row is None else dict(zip(RUN_COLUMNS, row, strict=True))
 
 
 class Registry:
